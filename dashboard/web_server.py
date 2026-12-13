@@ -1,6 +1,7 @@
 """Zero-dependency self-healing observatory and visual interactive lab for HealOS 2.0."""
 
 import json
+import os
 import threading
 import time
 import sys
@@ -548,7 +549,12 @@ HTML_PAGE = """<!DOCTYPE html>
       </button>
     </nav>
 
-    <div style="display:flex; align-items:center; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+      <!-- Audio Visualizer: Real-time Audio-Reactive Frequency Equalizer -->
+      <div id="audio-visualizer-container" title="Audio Visualizer (Live Autonomic Telemetry)" style="display:flex; align-items:center; gap:8px; background:rgba(2, 6, 23, 0.7); border:1px solid var(--border); border-radius:5px; padding:3px 8px; height:28px;">
+        <span style="font-size:0.62rem; color:var(--text-muted); font-family:var(--font-mono); font-weight:800; letter-spacing:0.5px;">AUDIO</span>
+        <canvas id="audio-visualizer-canvas" width="84" height="18" style="width:84px; height:18px; vertical-align:middle;"></canvas>
+      </div>
       <button class="btn btn-sm" id="btn-sound-toggle" onclick="toggleSound()">🔇 Sound Muted</button>
     </div>
   </header>
@@ -964,8 +970,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <!-- Quantum Input (for RR) -->
           <div id="rr-quantum-wrap" style="display:inline-flex; align-items:center; gap:4px; margin-left:4px;">
             <span style="font-size:0.7rem; color:var(--text-muted); font-weight:bold;">q =</span>
-            <input type="number" id="input-quantum" min="1" max="10" value="2" style="width:42px; background:#020617; border:1px solid var(--border); color:#fff; border-radius:4px; padding:2px 4px; text-align:center; font-weight:bold; font-size:0.75rem;" onchange="updateQuantum(this.value)">
+            <input type="number" id="input-quantum" min="1" max="20" value="2" style="width:42px; background:#020617; border:1px solid var(--border); color:#fff; border-radius:4px; padding:2px 4px; text-align:center; font-weight:bold; font-size:0.75rem;" oninput="syncQuantumInputs(this.value)" onchange="updateQuantum(this.value)">
           </div>
+          <button class="btn btn-sm btn-green" id="btn-compare-all" onclick="runAlgorithmComparison()" style="margin-left:6px; font-weight:bold;">⚖ Compare All Algorithms</button>
         </div>
       </div>
     </div>
@@ -1063,7 +1070,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="panel-heading">
             <span>Process Input Studio</span>
           </div>
-          <div style="display:flex; gap:6px;">
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <span style="font-size:0.7rem; color:var(--text-muted); font-weight:bold;">RR Q:</span>
+            <input type="number" id="studio-quantum-input" min="1" max="20" value="2" style="width:42px; background:#020617; border:1px solid var(--border); color:#fff; border-radius:4px; padding:2px 4px; text-align:center; font-weight:bold; font-size:0.75rem;" oninput="syncQuantumInputs(this.value)" onchange="syncQuantumInputs(this.value)">
             <button class="btn btn-sm btn-cyan" onclick="addProcessRow()">➕ Add</button>
             <button class="btn btn-sm" onclick="resetCurrentDataset()">↺ Reset</button>
             <button class="btn btn-sm btn-green" onclick="applyCustomProcesses()">▶ Apply</button>
@@ -1118,6 +1127,90 @@ HTML_PAGE = """<!DOCTYPE html>
             </tfoot>
           </table>
         </div>
+      </div>
+    </div>
+
+    <!-- Algorithm Comparison Results Panel (All 4 Algorithms on Identical Process Inputs) -->
+    <div id="sch-comparison-panel" class="panel-box" style="display:none; margin-top:12px; border-left:4px solid var(--accent-green);">
+      <div class="panel-header" style="margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <div class="panel-heading">
+          <span>⚖ Algorithm Comparison Results</span>
+          <span class="badge badge-green" id="cmp-algo-count-badge">4 Algorithms Executed</span>
+          <span class="badge badge-cyan" id="cmp-quantum-badge">RR Q=2</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:0.72rem; color:var(--text-muted); font-weight:bold;">RR Quantum:</span>
+          <input type="number" id="cmp-quantum-input" min="1" max="20" value="2" style="width:46px; background:#020617; border:1px solid var(--border); color:#fff; border-radius:4px; padding:2px 4px; text-align:center; font-weight:bold; font-size:0.75rem;" oninput="syncQuantumInputs(this.value)" onchange="syncQuantumInputs(this.value); runAlgorithmComparison();">
+          <span style="font-size:0.72rem; color:var(--text-muted); font-weight:bold;">Comparison Criteria:</span>
+          <select id="cmp-criterion-select" onchange="runAlgorithmComparison()" style="background:#020617; border:1px solid var(--border); color:#fff; border-radius:4px; padding:3px 6px; font-size:0.75rem; font-weight:bold;">
+            <option value="balanced">Balanced (WT + TAT + RT)</option>
+            <option value="waiting_time">Lowest Avg. Waiting Time</option>
+            <option value="turnaround_time">Lowest Avg. Turnaround Time</option>
+            <option value="response_time">Lowest Avg. Response Time</option>
+          </select>
+          <button class="btn btn-sm btn-cyan" onclick="runAlgorithmComparison()">🔄 Re-Compare</button>
+        </div>
+      </div>
+
+      <!-- Best Performer Summary Cards -->
+      <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin-bottom:10px;">
+        <div style="background:#091220; border:1px solid var(--border); border-radius:6px; padding:8px 12px;">
+          <div style="font-size:0.65rem; color:var(--text-muted); font-weight:bold; text-transform:uppercase;">Lowest Avg. Waiting Time</div>
+          <div id="cmp-best-wt-algo" style="font-size:0.95rem; font-weight:900; color:var(--accent-cyan); margin-top:2px;">-</div>
+          <div id="cmp-best-wt-val" style="font-size:0.72rem; color:var(--text-muted); font-family:var(--font-mono);">-</div>
+        </div>
+        <div style="background:#091220; border:1px solid var(--border); border-radius:6px; padding:8px 12px;">
+          <div style="font-size:0.65rem; color:var(--text-muted); font-weight:bold; text-transform:uppercase;">Lowest Avg. Turnaround Time</div>
+          <div id="cmp-best-tat-algo" style="font-size:0.95rem; font-weight:900; color:var(--accent-green); margin-top:2px;">-</div>
+          <div id="cmp-best-tat-val" style="font-size:0.72rem; color:var(--text-muted); font-family:var(--font-mono);">-</div>
+        </div>
+        <div style="background:#091220; border:1px solid var(--border); border-radius:6px; padding:8px 12px;">
+          <div style="font-size:0.65rem; color:var(--text-muted); font-weight:bold; text-transform:uppercase;">Lowest Avg. Response Time</div>
+          <div id="cmp-best-rt-algo" style="font-size:0.95rem; font-weight:900; color:#a78bfa; margin-top:2px;">-</div>
+          <div id="cmp-best-rt-val" style="font-size:0.72rem; color:var(--text-muted); font-family:var(--font-mono);">-</div>
+        </div>
+        <div style="background:#071923; border:1px solid #0284c7; border-radius:6px; padding:8px 12px;">
+          <div style="font-size:0.65rem; color:#38bdf8; font-weight:bold; text-transform:uppercase;">Overall Best (Selected Criteria)</div>
+          <div id="cmp-best-overall-algo" style="font-size:0.95rem; font-weight:900; color:#fff; margin-top:2px;">-</div>
+          <div id="cmp-best-overall-crit" style="font-size:0.72rem; color:#67e8f9; font-family:var(--font-mono);">-</div>
+        </div>
+      </div>
+
+      <!-- Why Algorithm Performed Better -->
+      <div id="cmp-explanation-box" style="background:#060c18; border:1px solid var(--border); border-radius:6px; padding:8px 12px; margin-bottom:12px; font-size:0.74rem; color:#cbd5e1; line-height:1.45;">
+        <b style="color:var(--accent-cyan);">Comparative Analysis:</b>
+        <span id="cmp-explanation-text">Run comparison to analyze trade-offs across all four algorithms.</span>
+      </div>
+
+      <!-- Final Comparison Table -->
+      <div style="margin-bottom:14px;">
+        <div style="font-size:0.72rem; color:var(--text-dim); text-transform:uppercase; font-weight:bold; margin-bottom:6px;">
+          Final Performance Comparison Table
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="clean-table" id="cmp-summary-table">
+            <thead>
+              <tr>
+                <th>Algorithm</th>
+                <th>Scheduling Policy</th>
+                <th>Avg. TAT</th>
+                <th>Avg. WT</th>
+                <th>Avg. RT</th>
+                <th>Avg. CT</th>
+                <th>Context Switches</th>
+              </tr>
+            </thead>
+            <tbody id="cmp-summary-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Individual Algorithm Results & Gantt Charts (2x2 Grid) -->
+      <div>
+        <div style="font-size:0.72rem; color:var(--text-dim); text-transform:uppercase; font-weight:bold; margin-bottom:8px;">
+          Individual Algorithm Gantt Charts & Process Metrics (TAT = CT - AT | WT = TAT - BT | RT = First Start - AT)
+        </div>
+        <div id="cmp-individual-grid" style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;"></div>
       </div>
     </div>
   </main>
@@ -1361,27 +1454,95 @@ HTML_PAGE = """<!DOCTYPE html>
       if (tabId === 'deadlock') { renderDeadlockView(); pollData(); }
     }
 
-    // Audio Feedback (Muted by default)
-    // Audio Tone Generator (Subtle Web Audio API synthesis - simulations only)
+// =========================================================================
+    // PROFESSIONAL HIGH-TECH SYSTEM AUDIO ENGINE & REACTIVE VISUALIZER
+    // =========================================================================
     let soundEnabled = false;
     let audioCtx = null;
+    let masterGain = null;
+    let masterCompressor = null;
+    let audioAnalyser = null;
+    let analyserData = null;
+    let activeAudioNodes = new Set();
+    let scheduledAudioTimers = [];
+    let lastSoundTimestamp = {};
+
+    // Visualizer state vectors
+    const visBarCount = 10;
+    const visBarHeights = new Float32Array(visBarCount);
+    const visPeakHeights = new Float32Array(visBarCount);
+    const visPeakDecay = new Float32Array(visBarCount);
 
     function ensureAudioContext() {
       if (!audioCtx) {
-        const AudioContext = window.AudioContext || window.webkitAudioContext;
-        if (AudioContext) audioCtx = new AudioContext();
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return;
+        audioCtx = new AudioContextClass();
+
+        // 1. Studio-Grade Master Compressor (Prevents clipping, harsh distortion, or ear fatigue)
+        masterCompressor = audioCtx.createDynamicsCompressor();
+        masterCompressor.threshold.setValueAtTime(-14, audioCtx.currentTime);
+        masterCompressor.knee.setValueAtTime(6, audioCtx.currentTime);
+        masterCompressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+        masterCompressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+        masterCompressor.release.setValueAtTime(0.08, audioCtx.currentTime);
+
+        // 2. Master Gain (Mute / Unmute Control)
+        masterGain = audioCtx.createGain();
+        masterGain.gain.setValueAtTime(soundEnabled ? 0.75 : 0.0, audioCtx.currentTime);
+
+        // 3. Audio Analyser (Real-time frequency & waveform analysis for live visualizer)
+        audioAnalyser = audioCtx.createAnalyser();
+        audioAnalyser.fftSize = 64; // 32 frequency bins
+        audioAnalyser.smoothingTimeConstant = 0.75;
+        analyserData = new Uint8Array(audioAnalyser.frequencyBinCount);
+
+        // Signal Routing: Voice Nodes -> masterGain -> masterCompressor -> audioAnalyser -> Speakers
+        masterGain.connect(masterCompressor);
+        masterCompressor.connect(audioAnalyser);
+        audioAnalyser.connect(audioCtx.destination);
       }
       if (audioCtx && audioCtx.state === 'suspended') {
         audioCtx.resume();
       }
     }
 
-    // Unlock browser audio on first user interaction
+    // Unlock browser audio on first user gesture
     window.addEventListener('click', () => { ensureAudioContext(); }, { once: true });
 
+    // Immediate mute: stops all active oscillators and cancels pending timers immediately
+    function stopAllSoundsImmediate() {
+      scheduledAudioTimers.forEach(id => clearTimeout(id));
+      scheduledAudioTimers = [];
+
+      if (masterGain && audioCtx) {
+        masterGain.gain.cancelScheduledValues(0);
+        masterGain.gain.setValueAtTime(0.0, audioCtx.currentTime);
+      }
+
+      activeAudioNodes.forEach(node => {
+        try {
+          if (node.stop) node.stop();
+          node.disconnect();
+        } catch (e) {}
+      });
+      activeAudioNodes.clear();
+
+      if (analyserData) analyserData.fill(0);
+    }
+
+    // Sound toggle control: switches mute on/off and updates UI & visualizer state immediately
     function toggleSound() {
       ensureAudioContext();
       soundEnabled = !soundEnabled;
+
+      if (!soundEnabled) {
+        stopAllSoundsImmediate();
+      } else if (masterGain && audioCtx) {
+        masterGain.gain.cancelScheduledValues(0);
+        masterGain.gain.setValueAtTime(0.75, audioCtx.currentTime);
+      }
+
       const btn = document.getElementById('btn-sound-toggle');
       if (btn) {
         btn.innerText = soundEnabled ? '🔊 Sound On' : '🔇 Sound Muted';
@@ -1389,76 +1550,460 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
-    function playTone(freq, type, dur, gainVal) {
+    // Helper: Register active oscillator for clean lifecycle & immediate mute tracking
+    function registerVoice(node) {
+      activeAudioNodes.add(node);
+      node.onended = () => {
+        activeAudioNodes.delete(node);
+        try { node.disconnect(); } catch (e) {}
+      };
+    }
+
+    // Helper: Schedule delayed tone with automatic tracking for instant cancellation on mute
+    function scheduleSound(fn, delayMs) {
+      if (!soundEnabled) return;
+      const tId = setTimeout(() => {
+        const idx = scheduledAudioTimers.indexOf(tId);
+        if (idx !== -1) scheduledAudioTimers.splice(idx, 1);
+        if (soundEnabled) fn();
+      }, delayMs);
+      scheduledAudioTimers.push(tId);
+    }
+
+    // Core Futuristic Synth Voice Generator
+    function playElectronicTone(opts) {
       if (!soundEnabled) return;
       try {
         ensureAudioContext();
-        if (!audioCtx) return;
+        if (!audioCtx || !masterGain) return;
+
+        const now = audioCtx.currentTime;
+        const dur = opts.dur || 0.15;
+        const type = opts.type || 'sine';
+        const startFreq = opts.startFreq || opts.freq || 440;
+        const endFreq = opts.endFreq !== undefined ? opts.endFreq : startFreq;
+        const peakGain = opts.gain !== undefined ? opts.gain : 0.05;
+        const attack = opts.attack || 0.005;
+
         const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = type || 'sine';
-        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-        const g = gainVal !== undefined ? gainVal : 0.04;
-        gain.gain.setValueAtTime(g, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + (dur || 0.15));
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start();
-        osc.stop(audioCtx.currentTime + (dur || 0.15));
+        const voiceGain = audioCtx.createGain();
+
+        osc.type = type;
+
+        // Pitch Envelope / Glide
+        osc.frequency.setValueAtTime(Math.max(20, startFreq), now);
+        if (endFreq !== startFreq) {
+          if (opts.freqRamp === 'linear') {
+            osc.frequency.linearRampToValueAtTime(Math.max(20, endFreq), now + dur);
+          } else {
+            osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+          }
+        }
+
+        // Volume Envelope (ADSR)
+        voiceGain.gain.setValueAtTime(0.0001, now);
+        voiceGain.gain.linearRampToValueAtTime(peakGain, now + attack);
+        voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        // Optional Biquad Filter (Lowpass, Bandpass, Peaking)
+        if (opts.filterType) {
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = opts.filterType;
+          filter.frequency.setValueAtTime(opts.filterFreq || 1200, now);
+          if (opts.filterEndFreq) {
+            filter.frequency.exponentialRampToValueAtTime(Math.max(20, opts.filterEndFreq), now + dur);
+          }
+          if (opts.filterQ) filter.Q.setValueAtTime(opts.filterQ, now);
+          osc.connect(filter);
+          filter.connect(voiceGain);
+        } else {
+          osc.connect(voiceGain);
+        }
+
+        voiceGain.connect(masterGain);
+
+        registerVoice(osc);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
       } catch (e) {}
     }
 
+    // -------------------------------------------------------------------------
+    // 9 DISTINCT FUTURISTIC SYSTEM SOUND EFFECTS
+    // -------------------------------------------------------------------------
+
+    // 1. Process or resource request: subtle digital notification
+    function sndResourceRequest() {
+      // Rapid dual-tone digital micro-pip (high, crisp, subtle)
+      playElectronicTone({ freq: 987.77, type: 'sine', dur: 0.038, gain: 0.032, attack: 0.002 });
+      scheduleSound(() => {
+        playElectronicTone({ freq: 1318.51, type: 'sine', dur: 0.045, gain: 0.028, attack: 0.002 });
+      }, 24);
+    }
+
+    // 2. Resource acquired: short confirmation tone
+    function sndResourceAcquired() {
+      // Bright, cheerful rising confirmation interval (D5 -> A5 with harmonic overtone)
+      playElectronicTone({ startFreq: 587.33, endFreq: 620.0, type: 'triangle', dur: 0.07, gain: 0.042, attack: 0.003 });
+      scheduleSound(() => {
+        playElectronicTone({ freq: 880.0, type: 'sine', dur: 0.12, gain: 0.048, attack: 0.003 });
+        playElectronicTone({ freq: 1760.0, type: 'sine', dur: 0.08, gain: 0.015, attack: 0.002 });
+      }, 32);
+    }
+
+    // 3. Process blocked: low, descending warning tone
+    function sndProcessBlocked() {
+      // Authoritative low descending glide with resonant lowpass sweep (330Hz down to 155Hz)
+      playElectronicTone({
+        startFreq: 330.0,
+        endFreq: 155.0,
+        type: 'sawtooth',
+        dur: 0.18,
+        gain: 0.042,
+        attack: 0.005,
+        filterType: 'lowpass',
+        filterFreq: 450,
+        filterEndFreq: 180,
+        filterQ: 3.5
+      });
+      // Sub-harmonic sine for low-end body
+      playElectronicTone({
+        startFreq: 165.0,
+        endFreq: 78.0,
+        type: 'sine',
+        dur: 0.18,
+        gain: 0.038,
+        attack: 0.005
+      });
+    }
+
+    // 4. Deadlock detected: powerful, dramatic system alert
+    function sndDeadlockDetected() {
+      // Powerful, dramatic two-stage electronic alarm with detuned sawtooths and sub-bass impact
+      const playAlertBurst = (baseFreq, detune, filterCutoff, dur) => {
+        // Dual detuned sawtooths creating tension pulse
+        playElectronicTone({ freq: baseFreq, type: 'sawtooth', dur: dur, gain: 0.05, attack: 0.004, filterType: 'bandpass', filterFreq: filterCutoff, filterQ: 3.0 });
+        playElectronicTone({ freq: baseFreq + detune, type: 'sawtooth', dur: dur, gain: 0.05, attack: 0.004, filterType: 'bandpass', filterFreq: filterCutoff, filterQ: 3.0 });
+        // Heavy sub-bass foundation
+        playElectronicTone({ freq: baseFreq / 2, type: 'square', dur: dur * 0.9, gain: 0.036, attack: 0.005, filterType: 'lowpass', filterFreq: 220, filterQ: 2.0 });
+      };
+
+      // Pulse 1: Urgent 220Hz alert
+      playAlertBurst(220, 5, 800, 0.18);
+      // Pulse 2: Higher tension chord burst
+      scheduleSound(() => {
+        playAlertBurst(261.63, 6, 950, 0.24);
+      }, 190);
+    }
+
+    // 5. Recovery started: rising electronic activation sound
+    function sndRecoveryStarted() {
+      // Futuristic ascending electronic warp/charge sweeping up from 220Hz to 880Hz
+      playElectronicTone({
+        startFreq: 220.0,
+        endFreq: 880.0,
+        freqRamp: 'exponential',
+        type: 'sine',
+        dur: 0.23,
+        gain: 0.048,
+        attack: 0.015,
+        filterType: 'lowpass',
+        filterFreq: 300,
+        filterEndFreq: 1800,
+        filterQ: 2.0
+      });
+      // Harmonic overtone sweep for technological brightness
+      scheduleSound(() => {
+        playElectronicTone({
+          startFreq: 440.0,
+          endFreq: 1320.0,
+          type: 'triangle',
+          dur: 0.17,
+          gain: 0.03,
+          attack: 0.01
+        });
+      }, 35);
+    }
+
+    // 6. Recovery successful: satisfying, futuristic success sound
+    function sndRecoverySuccessful() {
+      // Shimmering futuristic major-9th arpeggiated victory chord (C5 -> E5 -> G5 -> C6)
+      const notes = [
+        { freq: 523.25, time: 0, dur: 0.16, gain: 0.045 },
+        { freq: 659.25, time: 50, dur: 0.16, gain: 0.045 },
+        { freq: 783.99, time: 100, dur: 0.18, gain: 0.045 },
+        { freq: 1046.50, time: 150, dur: 0.28, gain: 0.05 },
+        { freq: 1567.98, time: 160, dur: 0.22, gain: 0.02 } // High sparkle
+      ];
+      notes.forEach(n => {
+        if (n.time === 0) {
+          playElectronicTone({ freq: n.freq, type: 'sine', dur: n.dur, gain: n.gain, attack: 0.003 });
+        } else {
+          scheduleSound(() => {
+            playElectronicTone({ freq: n.freq, type: 'sine', dur: n.dur, gain: n.gain, attack: 0.003 });
+          }, n.time);
+        }
+      });
+    }
+
+    // 7. Process resumed: short system confirmation
+    function sndProcessResumed() {
+      // Snappy, energetic positive chirp (698Hz -> 932Hz)
+      playElectronicTone({
+        startFreq: 698.46,
+        endFreq: 932.33,
+        type: 'sine',
+        dur: 0.065,
+        gain: 0.044,
+        attack: 0.002
+      });
+      scheduleSound(() => {
+        playElectronicTone({ freq: 1396.91, type: 'sine', dur: 0.08, gain: 0.02, attack: 0.002 });
+      }, 28);
+    }
+
+    // 8. Simulation completed: professional completion sound
+    function sndSimulationCompleted() {
+      // Sophisticated executive completion resolution (two-phase harmonic cadence)
+      // Phase 1: Warm interval (A4 + E5)
+      playElectronicTone({ freq: 440.0, type: 'sine', dur: 0.14, gain: 0.035, attack: 0.008 });
+      playElectronicTone({ freq: 659.25, type: 'sine', dur: 0.14, gain: 0.03, attack: 0.008 });
+
+      // Phase 2: Resolving triumphant chord (Db5 + Ab5 + Db6)
+      scheduleSound(() => {
+        playElectronicTone({ freq: 554.37, type: 'sine', dur: 0.28, gain: 0.04, attack: 0.006 });
+        playElectronicTone({ freq: 830.61, type: 'sine', dur: 0.28, gain: 0.035, attack: 0.006 });
+        playElectronicTone({ freq: 1108.73, type: 'triangle', dur: 0.24, gain: 0.025, attack: 0.005 });
+      }, 80);
+    }
+
+    // 9. Application crash: distinct critical error alert
+    function sndApplicationCrash() {
+      // Dramatic critical system failure: Sub-bass shockwave + harsh dissonant electronic klaxon
+      // 1. Heavy bass impact
+      playElectronicTone({
+        startFreq: 130.0,
+        endFreq: 38.0,
+        type: 'sine',
+        dur: 0.14,
+        gain: 0.065,
+        attack: 0.002
+      });
+      // 2. Dissonant clashing alert (minor second 196Hz / 207.6Hz)
+      playElectronicTone({
+        freq: 196.0,
+        type: 'sawtooth',
+        dur: 0.26,
+        gain: 0.048,
+        attack: 0.004,
+        filterType: 'bandpass',
+        filterFreq: 700,
+        filterQ: 2.5
+      });
+      playElectronicTone({
+        freq: 207.65,
+        type: 'square',
+        dur: 0.26,
+        gain: 0.042,
+        attack: 0.004,
+        filterType: 'bandpass',
+        filterFreq: 700,
+        filterQ: 2.5
+      });
+    }
+
+    // Telemetry & Resource Cues
+    function sndLeakWarning() {
+      // High-frequency digital telemetry radar ping
+      playElectronicTone({ freq: 740.0, type: 'sine', dur: 0.10, gain: 0.038, attack: 0.003 });
+      scheduleSound(() => {
+        playElectronicTone({ freq: 1110.0, type: 'sine', dur: 0.06, gain: 0.02, attack: 0.002 });
+      }, 35);
+    }
+
+    function sndResourceRelease() {
+      // Soft deallocation downward release blip
+      playElectronicTone({ startFreq: 660.0, endFreq: 440.0, type: 'triangle', dur: 0.08, gain: 0.032, attack: 0.003 });
+    }
+
+    // Central Sound Dispatcher
     function playSound(event) {
       if (!soundEnabled) return;
-      // CPU Scheduling & General Simulation Sounds
-      if (event === 'PROC_START' || event === 'DISPATCH' || event === 'RUNNING') {
-        playTone(587, 'sine', 0.12, 0.035);
-      } else if (event === 'PROC_PREEMPT' || event === 'PREEMPT' || event === 'BLOCKED') {
-        playTone(330, 'square', 0.08, 0.025);
-      } else if (event === 'PROC_COMPLETE' || event === 'COMPLETE') {
-        playTone(880, 'sine', 0.2, 0.04);
-      } else if (event === 'CRASH_WARN') {
-        playTone(220, 'sawtooth', 0.25, 0.05);
-      } else if (event === 'RECOVERY_PASS') {
-        playTone(523, 'sine', 0.12, 0.04);
-        setTimeout(() => playTone(659, 'sine', 0.2, 0.04), 110);
-      } else if (event === 'RECOVERY_FAIL') {
-        playTone(370, 'sawtooth', 0.14, 0.05);
-        setTimeout(() => playTone(185, 'sawtooth', 0.22, 0.05), 120);
-      } else if (event === 'LEAK_WARN') {
-        playTone(700, 'sine', 0.15, 0.035);
-      } 
-      // Dedicated Deadlock & Recovery Lab Sound Effects
-      else if (event === 'RES_ACQUIRE') {
-        // Resource acquired: short, soft confirmation sound
-        playTone(587, 'sine', 0.10, 0.035);
-      } else if (event === 'RES_REQUEST') {
-        // Resource request: subtle click or request sound
-        playTone(440, 'triangle', 0.06, 0.025);
-      } else if (event === 'PROC_BLOCKED') {
-        // Process blocked: distinct warning tone
-        playTone(310, 'square', 0.12, 0.035);
-      } else if (event === 'DEADLOCK_ALERT' || event === 'DEADLOCK_CYCLE' || event === 'DEADLOCK') {
-        // Deadlock detected: clear, brief alert sound
-        playTone(260, 'sawtooth', 0.32, 0.055);
-      } else if (event === 'RECOVERY_START') {
-        // Recovery begins: distinct transition sound
-        playTone(415, 'sine', 0.12, 0.04);
-        setTimeout(() => playTone(554, 'sine', 0.18, 0.04), 100);
-      } else if (event === 'RES_RELEASE') {
-        // Resource released: soft release sound
-        playTone(520, 'sine', 0.08, 0.03);
-        setTimeout(() => playTone(390, 'sine', 0.12, 0.025), 70);
-      } else if (event === 'PROC_UNBLOCK') {
-        // Process unblocked: short confirmation sound
-        playTone(659, 'sine', 0.12, 0.035);
-      } else if (event === 'ALL_COMPLETE' || event === 'DEADLOCK_RESOLVED') {
-        // All processes completed: distinct success sound
-        playTone(523, 'sine', 0.12, 0.04);
-        setTimeout(() => playTone(659, 'sine', 0.14, 0.04), 90);
-        setTimeout(() => playTone(784, 'sine', 0.22, 0.045), 180);
+      ensureAudioContext();
+
+      // Debounce rapid identical sound triggers (prevents harsh stacking)
+      const now = Date.now();
+      if (lastSoundTimestamp[event] && (now - lastSoundTimestamp[event] < 60)) {
+        return;
+      }
+      lastSoundTimestamp[event] = now;
+
+      // 1. Process or resource request
+      if (event === 'RES_REQUEST' || event === 'REQUEST' || event === 'REQ') {
+        sndResourceRequest();
+      }
+      // 2. Resource acquired
+      else if (event === 'RES_ACQUIRE' || event === 'ACQUIRE') {
+        sndResourceAcquired();
+      }
+      // 3. Process blocked / preempted
+      else if (event === 'PROC_BLOCKED' || event === 'PROC_PREEMPT' || event === 'BLOCKED' || event === 'PREEMPT') {
+        sndProcessBlocked();
+      }
+      // 4. Deadlock detected
+      else if (event === 'DEADLOCK_ALERT' || event === 'DEADLOCK_CYCLE' || event === 'DEADLOCK') {
+        sndDeadlockDetected();
+      }
+      // 5. Recovery started
+      else if (event === 'RECOVERY_START' || event === 'RECOVERING') {
+        sndRecoveryStarted();
+      }
+      // 6. Recovery successful
+      else if (event === 'RECOVERY_PASS' || event === 'DEADLOCK_RESOLVED') {
+        sndRecoverySuccessful();
+      }
+      // 7. Process resumed / unblocked / started
+      else if (event === 'PROC_UNBLOCK' || event === 'RESUMED' || event === 'PROC_START' || event === 'DISPATCH' || event === 'RUNNING') {
+        sndProcessResumed();
+      }
+      // 8. Simulation completed / process finished
+      else if (event === 'ALL_COMPLETE' || event === 'COMPLETE' || event === 'PROC_COMPLETE') {
+        sndSimulationCompleted();
+      }
+      // 9. Application crash / critical error
+      else if (event === 'CRASH_WARN' || event === 'RECOVERY_FAIL' || event === 'CRASH') {
+        sndApplicationCrash();
+      }
+      // Additional telemetry cues
+      else if (event === 'LEAK_WARN') {
+        sndLeakWarning();
+      }
+      else if (event === 'RES_RELEASE') {
+        sndResourceRelease();
       }
     }
+
+    // Backward-compatible playTone wrapper
+    function playTone(freq, type, dur, gainVal) {
+      playElectronicTone({ freq: freq, type: type, dur: dur, gain: gainVal });
+    }
+
+    // -------------------------------------------------------------------------
+    // REAL-TIME AUDIO-REACTIVE EQUALIZER & VISUALIZER ENGINE
+    // -------------------------------------------------------------------------
+    function renderAudioVisualizer() {
+      requestAnimationFrame(renderAudioVisualizer);
+
+      const canvas = document.getElementById('audio-visualizer-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const barW = 5;
+      const barGap = 3;
+      const totalW = visBarCount * barW + (visBarCount - 1) * barGap;
+      const startX = Math.floor((w - totalW) / 2);
+      const maxHeight = h - 2;
+
+      // 1. Muted Idle State: Minimal resting bars
+      if (!soundEnabled) {
+        for (let i = 0; i < visBarCount; i++) {
+          visBarHeights[i] = 1.5;
+          visPeakHeights[i] = 1.5;
+          const x = startX + i * (barW + barGap);
+          ctx.fillStyle = 'rgba(100, 116, 139, 0.25)';
+          ctx.fillRect(x, h - 2, barW, 2);
+        }
+        return;
+      }
+
+      // 2. Fetch Live Frequency Data
+      let hasActiveAudio = false;
+      if (audioAnalyser && analyserData) {
+        audioAnalyser.getByteFrequencyData(analyserData);
+        // Quick energy sum check
+        let energy = 0;
+        for (let i = 0; i < analyserData.length; i++) energy += analyserData[i];
+        if (energy > 12) hasActiveAudio = true;
+      }
+
+      const now = performance.now();
+
+      // 3. Render Equalizer Bars
+      for (let i = 0; i < visBarCount; i++) {
+        let targetH = 1.5;
+
+        if (hasActiveAudio && analyserData) {
+          // Map 10 visualizer bars to logarithmic frequency bands
+          // Bins: 0-1 (sub), 2-3 (bass), 4-5 (low-mid), 6-7 (mid), 8-10 (mid-high), 11-13 (treble), 14-17 (high), 18-21 (presence), 22-25 (brilliance), 26-31 (air)
+          const binRanges = [
+            [0, 1], [2, 3], [4, 5], [6, 7], [8, 10],
+            [11, 13], [14, 17], [18, 21], [22, 25], [26, 31]
+          ];
+          const range = binRanges[i];
+          let sum = 0;
+          for (let b = range[0]; b <= range[1]; b++) sum += analyserData[b] || 0;
+          const avg = sum / (range[1] - range[0] + 1);
+          // Scale to canvas height
+          targetH = Math.max(1.5, (avg / 255.0) * maxHeight);
+        } else {
+          // Gentle ambient breathing pulse when audio is armed but idle
+          const wave = Math.sin(now * 0.0035 + i * 0.5);
+          targetH = 2.0 + wave * 1.5;
+        }
+
+        // Smooth Bar Fluidity Interpolation
+        visBarHeights[i] = visBarHeights[i] * 0.45 + targetH * 0.55;
+        const curH = Math.max(1.5, Math.min(maxHeight, visBarHeights[i]));
+
+        // Peak Hold & Gravity Decay
+        if (curH >= visPeakHeights[i]) {
+          visPeakHeights[i] = curH;
+          visPeakDecay[i] = 0;
+        } else {
+          visPeakDecay[i] += 0.28;
+          visPeakHeights[i] = Math.max(1.5, visPeakHeights[i] - visPeakDecay[i]);
+        }
+
+        const x = startX + i * (barW + barGap);
+        const y = h - curH;
+
+        // Dynamic Frequency Gradient
+        const grad = ctx.createLinearGradient(0, y, 0, h);
+        if (hasActiveAudio) {
+          if (curH > maxHeight * 0.75) {
+            grad.addColorStop(0, '#22c55e'); // Neon green peak
+            grad.addColorStop(0.3, '#22d3ee'); // Cyan
+            grad.addColorStop(1, '#818cf8'); // Indigo
+          } else {
+            grad.addColorStop(0, '#22d3ee'); // Cyan
+            grad.addColorStop(0.5, '#38bdf8'); // Sky blue
+            grad.addColorStop(1, '#818cf8'); // Indigo
+          }
+        } else {
+          // Armed idle: Deep soft cyan ambient
+          grad.addColorStop(0, 'rgba(34, 211, 238, 0.4)');
+          grad.addColorStop(1, 'rgba(129, 140, 248, 0.2)');
+        }
+
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, barW, curH);
+
+        // Draw Peak Hold Cap
+        if (visPeakHeights[i] > 2.0) {
+          const peakY = Math.max(0, h - visPeakHeights[i] - 1);
+          ctx.fillStyle = hasActiveAudio ? '#f0f9ff' : 'rgba(34, 211, 238, 0.5)';
+          ctx.fillRect(x, peakY, barW, 1.2);
+        }
+      }
+    }
+
+    // Launch real-time visualizer animation loop
+    requestAnimationFrame(renderAudioVisualizer);
 
     // Generic Action Dispatcher
     function postAction(action, payload) {
@@ -1842,28 +2387,48 @@ HTML_PAGE = """<!DOCTYPE html>
       const mCrashes = document.getElementById('ov-monitored-crashes');
       if (mCrashes) mCrashes.innerText = `${ov.total_crashes || 0}`;
 
-      // 6. Running Processes Table
+      // 6. Running & Waiting Processes Table
       const procTbody = document.getElementById('ov-process-tbody');
       if (procTbody) {
         const currPid = ov.app_pid || 8556;
-        const rows = [
-          { pid: currPid, name: "dummy_app.py", cpu: (ov.app_cpu_percent || 1.2), mem: (memLeak.is_running ? memLeak.current_mb : (ov.app_memory_mb || 18.4)), state: (ov.app_is_running ? "RUNNING" : "STOPPED"), type: "Monitored Target" },
-          { pid: 1420, name: "healos_orchestrator", cpu: 0.8, mem: 42.1, state: "RUNNING", type: "Core Supervisor" },
-          { pid: 1422, name: "system_monitor", cpu: 0.3, mem: 16.5, state: "RUNNING", type: "Surveillance" },
-          { pid: 1425, name: "crash_detector", cpu: 0.2, mem: 12.8, state: "RUNNING", type: "Fault Detector" },
-          { pid: 1428, name: "auto_restart", cpu: 0.1, mem: 14.2, state: "RUNNING", type: "Recovery Daemon" },
-          { pid: 1435, name: "web_server", cpu: 0.4, mem: 28.0, state: "RUNNING", type: "HTTP Lab" }
-        ];
-        procTbody.innerHTML = rows.map(r => `
+        const appRow = {
+          pid: currPid,
+          name: "dummy_app.py",
+          cpu: (ov.app_cpu_percent || 1.2),
+          mem: (memLeak.is_running ? memLeak.current_mb : (ov.app_memory_mb || 18.4)),
+          state: (ov.app_is_running ? "RUNNING" : "STOPPED"),
+          type: "Monitored Target"
+        };
+        const subRows = Array.isArray(ov.processes) && ov.processes.length > 0
+          ? ov.processes
+          : [
+              { pid: 1420, name: "healos_orchestrator", cpu: 0.8, mem: 42.1, state: "RUNNING", type: "Core Supervisor" },
+              { pid: 1422, name: "system_monitor", cpu: 0.3, mem: 16.5, state: "RUNNING", type: "Surveillance" },
+              { pid: 1425, name: "crash_detector", cpu: 0.2, mem: 12.8, state: "WAITING", type: "Fault Detector (Event Wait)" },
+              { pid: 1428, name: "auto_restart", cpu: 0.1, mem: 14.2, state: "WAITING", type: "Recovery Daemon (Standby)" },
+              { pid: 1435, name: "web_server", cpu: 0.4, mem: 28.0, state: "RUNNING", type: "HTTP Lab" }
+            ];
+        const rows = [appRow].concat(subRows);
+        const runCnt = rows.filter(r => r.state === 'RUNNING').length;
+        const waitCnt = rows.filter(r => r.state === 'WAITING').length;
+        const procBadge = document.getElementById('ov-proc-count-badge');
+        if (procBadge) {
+          procBadge.innerText = `${runCnt} Running · ${waitCnt} Waiting`;
+        }
+        procTbody.innerHTML = rows.map(r => {
+          const badgeCls = r.state === 'RUNNING' ? 'badge-green'
+                         : (r.state === 'WAITING' ? 'badge-amber' : 'badge-red');
+          return `
           <tr ${r.name === 'dummy_app.py' ? 'style="background:rgba(34, 211, 238, 0.05); font-weight:bold;"' : ''}>
             <td style="font-family:var(--font-mono); color:${r.name === 'dummy_app.py' ? 'var(--accent-cyan)' : '#fff'};">${r.pid}</td>
             <td><b>${r.name}</b></td>
-            <td style="font-family:var(--font-mono);">${r.cpu.toFixed(1)}%</td>
-            <td style="font-family:var(--font-mono);">${r.mem.toFixed(1)} MB</td>
-            <td><span class="badge ${r.state === 'RUNNING' ? 'badge-green' : 'badge-red'}">${r.state}</span></td>
+            <td style="font-family:var(--font-mono);">${Number(r.cpu || 0).toFixed(1)}%</td>
+            <td style="font-family:var(--font-mono);">${Number(r.mem || 0).toFixed(1)} MB</td>
+            <td><span class="badge ${badgeCls}">${r.state}</span></td>
             <td style="color:var(--text-muted);">${r.type}</td>
           </tr>
-        `).join('');
+        `;
+        }).join('');
       }
 
       // 7. Render Memory Leak Panel if active
@@ -1906,8 +2471,17 @@ HTML_PAGE = """<!DOCTYPE html>
       postAction('set_scheduler_algo', { algo: algo });
     }
 
+    function syncQuantumInputs(val) {
+      const q = Math.max(1, Math.min(20, parseInt(val) || 2));
+      ['input-quantum', 'studio-quantum-input', 'cmp-quantum-input'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = q;
+      });
+      return q;
+    }
+
     function updateQuantum(val) {
-      const q = Math.max(1, Math.min(10, parseInt(val) || 2));
+      const q = syncQuantumInputs(val);
       postAction('set_scheduler_quantum', { quantum: q });
     }
 
@@ -1932,8 +2506,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
       const qWrap = document.getElementById('rr-quantum-wrap');
       if (qWrap) qWrap.style.display = (algo === 'RR') ? 'inline-flex' : 'none';
-      const qInput = document.getElementById('input-quantum');
-      if (qInput) qInput.value = q;
+      syncQuantumInputs(q);
 
       // Populate input table if empty
       if (schState.inputRows.length === 0 && sch.raw_processes) {
@@ -2288,6 +2861,255 @@ HTML_PAGE = """<!DOCTYPE html>
           if (errEl) { errEl.innerText = res.message || 'Validation error'; errEl.style.display = 'block'; }
         }
       });
+    }
+
+    // ==================== CPU SCHEDULING ALGORITHM COMPARISON ====================
+    function getProcessColor(label, fallbackIdx) {
+      const palette = ['#0284c7', '#0d9488', '#7c3aed', '#ea580c', '#16a34a', '#ca8a04', '#db2777', '#2563eb'];
+      const m = String(label || '').match(/([0-9]+)/);
+      const idx = m ? Math.max(0, parseInt(m[1], 10) - 1) : (fallbackIdx || 0);
+      return palette[idx % palette.length];
+    }
+
+    function runAlgorithmComparison() {
+      ensureAudioContext();
+      const inputTbody = document.getElementById('sch-input-tbody');
+      if (inputTbody) {
+        const trs = Array.from(inputTbody.querySelectorAll('tr'));
+        if (trs.length > 0) {
+          schState.inputRows = trs.map((tr, i) => {
+            const ins = tr.querySelectorAll('input');
+            return {
+              label: ins[0] ? String(ins[0].value || ('P' + (i + 1))).trim() : ('P' + (i + 1)),
+              arrival_time: ins[1] ? parseInt(ins[1].value, 10) : 0,
+              burst_time: ins[2] ? parseInt(ins[2].value, 10) : 1,
+              priority: ins[3] ? parseInt(ins[3].value, 10) : 1
+            };
+          });
+        }
+      }
+      if (!schState.inputRows || schState.inputRows.length === 0) return;
+
+      const cmpQEl = document.getElementById('cmp-quantum-input');
+      const studioQEl = document.getElementById('studio-quantum-input');
+      const topQEl = document.getElementById('input-quantum');
+      const qRaw = (cmpQEl && document.activeElement === cmpQEl) ? cmpQEl.value
+                 : ((studioQEl && document.activeElement === studioQEl) ? studioQEl.value
+                 : ((topQEl && topQEl.value) || (studioQEl && studioQEl.value) || 2));
+      const q = syncQuantumInputs(qRaw);
+
+      const critEl = document.getElementById('cmp-criterion-select');
+      const criterion = critEl ? critEl.value : 'balanced';
+
+      const payloadRows = schState.inputRows.map((r, i) => ({
+        pid: i + 1,
+        label: String(r.label || ('P' + (i + 1))).trim(),
+        arrival_time: parseInt(r.arrival_time, 10),
+        burst_time: parseInt(r.burst_time, 10),
+        priority: parseInt(r.priority, 10) || 1
+      }));
+
+      fetch('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'compare_all_algorithms',
+          processes: payloadRows,
+          quantum: q,
+          criterion: criterion
+        })
+      }).then(r => r.json()).then(res => {
+        const errEl = document.getElementById('input-error-msg');
+        if (res.status === 'ok' && res.comparison) {
+          if (errEl) errEl.style.display = 'none';
+          schState.comparisonData = res.comparison;
+          const panel = document.getElementById('sch-comparison-panel');
+          if (panel) {
+            panel.style.display = 'block';
+            renderAlgorithmComparison(res.comparison);
+            panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          playSound('COMPLETE');
+          pollData();
+        } else {
+          if (errEl) {
+            errEl.innerText = res.message || 'Unable to run algorithm comparison.';
+            errEl.style.display = 'block';
+          }
+        }
+      }).catch(err => console.error('Comparison failed:', err));
+    }
+
+    function renderAlgorithmComparison(cmp) {
+      if (!cmp || !cmp.algorithms) return;
+      const winners = cmp.winners || {};
+
+      const qBadge = document.getElementById('cmp-quantum-badge');
+      if (qBadge) qBadge.innerText = `RR Q=${cmp.quantum || 2}`;
+      const qCmpIn = document.getElementById('cmp-quantum-input');
+      if (qCmpIn) qCmpIn.value = cmp.quantum || 2;
+      const critSel = document.getElementById('cmp-criterion-select');
+      if (critSel && cmp.criterion) critSel.value = cmp.criterion;
+
+      // 1. Best Performer Summary Cards
+      const wtW = winners.lowest_wt || {};
+      const tatW = winners.lowest_tat || {};
+      const rtW = winners.lowest_rt || {};
+      const ovW = winners.overall || {};
+
+      const elWtAlgo = document.getElementById('cmp-best-wt-algo');
+      const elWtVal = document.getElementById('cmp-best-wt-val');
+      if (elWtAlgo) elWtAlgo.innerText = wtW.label || '-';
+      if (elWtVal) elWtVal.innerText = wtW.value !== undefined ? `Avg. WT: ${wtW.value}t` : '-';
+
+      const elTatAlgo = document.getElementById('cmp-best-tat-algo');
+      const elTatVal = document.getElementById('cmp-best-tat-val');
+      if (elTatAlgo) elTatAlgo.innerText = tatW.label || '-';
+      if (elTatVal) elTatVal.innerText = tatW.value !== undefined ? `Avg. TAT: ${tatW.value}t` : '-';
+
+      const elRtAlgo = document.getElementById('cmp-best-rt-algo');
+      const elRtVal = document.getElementById('cmp-best-rt-val');
+      if (elRtAlgo) elRtAlgo.innerText = rtW.label || '-';
+      if (elRtVal) elRtVal.innerText = rtW.value !== undefined ? `Avg. RT: ${rtW.value}t` : '-';
+
+      const elOvAlgo = document.getElementById('cmp-best-overall-algo');
+      const elOvCrit = document.getElementById('cmp-best-overall-crit');
+      if (elOvAlgo) elOvAlgo.innerText = ovW.label || '-';
+      if (elOvCrit) elOvCrit.innerText = ovW.criterion_label || '-';
+
+      const elExp = document.getElementById('cmp-explanation-text');
+      if (elExp) elExp.innerText = cmp.explanation || '';
+
+      // 2. Final Comparison Table
+      const sumTbody = document.getElementById('cmp-summary-tbody');
+      if (sumTbody) {
+        const wtKeys = wtW.keys || [];
+        const tatKeys = tatW.keys || [];
+        const rtKeys = rtW.keys || [];
+        const ctKeys = (winners.lowest_ct && winners.lowest_ct.keys) || [];
+        const ovKeys = ovW.keys || [];
+
+        sumTbody.innerHTML = cmp.algorithms.map(a => {
+          const isOverall = ovKeys.includes(a.key);
+          const modeBadge = a.preemptive
+            ? '<span class="badge badge-amber">PREEMPTIVE</span>'
+            : '<span class="badge badge-gray">NON-PREEMPTIVE</span>';
+          const tatStar = tatKeys.includes(a.key) ? ' <span class="badge badge-green">BEST</span>' : '';
+          const wtStar = wtKeys.includes(a.key) ? ' <span class="badge badge-green">BEST</span>' : '';
+          const rtStar = rtKeys.includes(a.key) ? ' <span class="badge badge-green">BEST</span>' : '';
+          const ctStar = ctKeys.includes(a.key) ? ' <span class="badge badge-cyan">MIN</span>' : '';
+          const ovBadge = isOverall ? ' <span class="badge badge-cyan">★ WINNER</span>' : '';
+
+          return `
+            <tr ${isOverall ? 'style="background:rgba(34, 211, 238, 0.08);"' : ''}>
+              <td><b>${a.short_name}</b>${ovBadge}</td>
+              <td>${modeBadge}</td>
+              <td style="font-family:var(--font-mono); color:${tatKeys.includes(a.key) ? '#4ade80' : '#fff'}; font-weight:${tatKeys.includes(a.key) ? 'bold' : 'normal'};">${a.avg_turnaround_time}t${tatStar}</td>
+              <td style="font-family:var(--font-mono); color:${wtKeys.includes(a.key) ? '#22d3ee' : '#fff'}; font-weight:${wtKeys.includes(a.key) ? 'bold' : 'normal'};">${a.avg_waiting_time}t${wtStar}</td>
+              <td style="font-family:var(--font-mono); color:${rtKeys.includes(a.key) ? '#c4b5fd' : '#fff'}; font-weight:${rtKeys.includes(a.key) ? 'bold' : 'normal'};">${a.avg_response_time}t${rtStar}</td>
+              <td style="font-family:var(--font-mono);">${a.avg_completion_time}t${ctStar}</td>
+              <td style="font-family:var(--font-mono);">${a.context_switches}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      // 3. Individual Algorithm Cards with Independent Gantt Charts & Process Metrics
+      const grid = document.getElementById('cmp-individual-grid');
+      if (grid) {
+        grid.innerHTML = cmp.algorithms.map(a => {
+          const maxDur = Math.max(1, a.total_duration || 1);
+          const ganttBlocks = a.gantt || [];
+          const blocksHtml = ganttBlocks.map((b, bIdx) => {
+            const dur = Math.max(0, b.end - b.start);
+            const wPct = (dur / maxDur) * 100;
+            if (b.label === 'IDLE') {
+              return `<div title="IDLE (${b.start}t - ${b.end}t)" style="width:${wPct}%; height:100%; background:#090d16; color:#64748b; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:0.65rem; font-weight:bold; border-right:1px solid #1e293b; overflow:hidden;"><span>IDLE</span><small style="font-size:0.55rem;">${b.start}-${b.end}</small></div>`;
+            }
+            const col = getProcessColor(b.label, bIdx);
+            return `<div title="${b.label}: ${b.start}t to ${b.end}t (${dur}t)" style="width:${wPct}%; height:100%; background:${col}; color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:0.68rem; font-weight:bold; border-right:1px solid #1e293b; overflow:hidden;"><span>${b.label}</span><small style="font-size:0.55rem; opacity:0.9;">${b.start}-${b.end}</small></div>`;
+          }).join('');
+
+          // Boundary timestamps along ruler
+          const ticksSet = new Set([0, maxDur]);
+          ganttBlocks.forEach(b => { ticksSet.add(b.start); ticksSet.add(b.end); });
+          const ticksSorted = Array.from(ticksSet).sort((x, y) => x - y);
+          const ticksHtml = ticksSorted.map(t => {
+            const leftPct = (t / maxDur) * 100;
+            const tx = (t === 0) ? '0%' : (t === maxDur ? '-100%' : '-50%');
+            return `<span style="position:absolute; left:${leftPct}%; transform:translateX(${tx}); font-size:0.6rem; color:var(--text-muted); font-family:var(--font-mono);">${t}</span>`;
+          }).join('');
+
+          const procRowsHtml = (a.processes || []).map(p => `
+            <tr>
+              <td><b>${p.label}</b></td>
+              <td style="font-family:var(--font-mono);">${p.arrival_time}</td>
+              <td style="font-family:var(--font-mono);">${p.burst_time}t</td>
+              <td style="font-family:var(--font-mono);">${p.priority}</td>
+              <td style="font-family:var(--font-mono);">${p.completion_time}t</td>
+              <td style="font-family:var(--font-mono); color:#22c55e;">${p.turnaround_time}t</td>
+              <td style="font-family:var(--font-mono); color:#38bdf8;">${p.waiting_time}t</td>
+              <td style="font-family:var(--font-mono); color:#c4b5fd;">${p.response_time}t</td>
+            </tr>
+          `).join('');
+
+          const modeBadge = a.preemptive
+            ? '<span class="badge badge-amber">PREEMPTIVE</span>'
+            : '<span class="badge badge-gray">NON-PREEMPTIVE</span>';
+
+          return `
+            <div class="panel-box" style="margin-bottom:0; background:#09111f;">
+              <div class="panel-header" style="margin-bottom:8px;">
+                <div class="panel-heading" style="font-size:0.86rem;">
+                  <span>${a.algorithm}</span>
+                  ${modeBadge}
+                </div>
+                <div style="font-size:0.68rem; color:var(--text-muted); font-family:var(--font-mono);">
+                  CS: <b>${a.context_switches}</b> | Total: <b>${a.total_duration}t</b>
+                </div>
+              </div>
+
+              <!-- Individual Gantt Chart -->
+              <div style="background:#020617; border:1px solid var(--border); border-radius:6px; padding:8px 8px 16px 8px; margin-bottom:8px;">
+                <div style="display:flex; width:100%; height:34px; border-radius:4px; overflow:hidden; border:1px solid var(--border);">
+                  ${blocksHtml}
+                </div>
+                <div style="position:relative; height:14px; margin-top:4px;">
+                  ${ticksHtml}
+                </div>
+              </div>
+
+              <!-- Individual Process Metrics Table -->
+              <div style="overflow-x:auto;">
+                <table class="clean-table" style="font-size:0.72rem;">
+                  <thead>
+                    <tr>
+                      <th>PID</th>
+                      <th>AT</th>
+                      <th>BT</th>
+                      <th>Prio</th>
+                      <th>CT</th>
+                      <th>TAT</th>
+                      <th>WT</th>
+                      <th>RT</th>
+                    </tr>
+                  </thead>
+                  <tbody>${procRowsHtml}</tbody>
+                  <tfoot>
+                    <tr style="font-weight:bold; border-top:2px solid var(--border); color:#38bdf8;">
+                      <td colspan="4">Averages</td>
+                      <td>${a.avg_completion_time}t</td>
+                      <td style="color:#22c55e;">${a.avg_turnaround_time}t</td>
+                      <td style="color:#22d3ee;">${a.avg_waiting_time}t</td>
+                      <td style="color:#c4b5fd;">${a.avg_response_time}t</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
     }
 
     // ==================== REAL-TIME DEADLOCK VISUALIZATION & RECOVERY STUDIO =====================
@@ -3342,6 +4164,7 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
     scheduler_algo = "RR"
     scheduler_quantum = 2
     scheduler_procs = CPUScheduler.get_default_processes()
+    scheduler_comparison_criterion = "balanced"
     deadlock_scenario_key = "two_process"
     two_proc_deadlock = TwoProcessDeadlockSimulation()
     banker_scenario = get_standard_scenarios()["safe_banker"]
@@ -3354,6 +4177,107 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass
+
+    @staticmethod
+    def _collect_overview_processes(ov: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Collects HealOS subsystem states and live OS running/waiting processes."""
+        rec_state = str(ov.get("recovery_state", "")).upper()
+        is_app_running = bool(ov.get("app_is_running", True))
+        is_recovering = ("RECOVERING" in rec_state) or ("RESTART" in rec_state)
+
+        rows: List[Dict[str, Any]] = [
+            {
+                "pid": 1420,
+                "name": "healos_orchestrator",
+                "cpu": 0.8,
+                "mem": 42.1,
+                "state": "RUNNING",
+                "type": "Core Supervisor",
+            },
+            {
+                "pid": 1422,
+                "name": "system_monitor",
+                "cpu": 0.3,
+                "mem": 16.5,
+                "state": "RUNNING",
+                "type": "Surveillance",
+            },
+            {
+                "pid": 1425,
+                "name": "crash_detector",
+                "cpu": 0.2,
+                "mem": 12.8,
+                "state": "WAITING" if is_app_running else "RUNNING",
+                "type": "Fault Detector (Event Wait)" if is_app_running else "Fault Detector",
+            },
+            {
+                "pid": 1428,
+                "name": "auto_restart",
+                "cpu": 0.1 if not is_recovering else 1.4,
+                "mem": 14.2,
+                "state": "RUNNING" if is_recovering else "WAITING",
+                "type": "Recovery Daemon (Active)" if is_recovering else "Recovery Daemon (Standby)",
+            },
+            {
+                "pid": os.getpid(),
+                "name": "web_server",
+                "cpu": 0.4,
+                "mem": 28.0,
+                "state": "RUNNING",
+                "type": "HTTP Lab",
+            },
+        ]
+
+        try:
+            import psutil
+            app_pid = ov.get("app_pid")
+            self_pid = os.getpid()
+            os_waiting: List[Dict[str, Any]] = []
+            os_running: List[Dict[str, Any]] = []
+            inspected = 0
+            for proc in psutil.process_iter(["pid", "name", "status", "cpu_percent", "memory_info"]):
+                inspected += 1
+                if inspected > 120:
+                    break
+                try:
+                    pid = proc.info.get("pid") or 0
+                    name = str(proc.info.get("name") or "")
+                    if pid <= 0 or pid == self_pid or pid == app_pid or "dummy_app" in name:
+                        continue
+                    raw_status = str(proc.info.get("status") or "").lower()
+                    cpu_val = round(float(proc.info.get("cpu_percent") or 0.0), 1)
+                    mem_info = proc.info.get("memory_info")
+                    mem_mb = round(float(mem_info.rss) / (1024 * 1024), 1) if mem_info else 0.0
+
+                    if raw_status in ("sleeping", "disk-sleep", "waiting", "idle", "waking"):
+                        os_waiting.append({
+                            "pid": pid,
+                            "name": name,
+                            "cpu": cpu_val,
+                            "mem": mem_mb,
+                            "state": "WAITING",
+                            "type": f"Host Process ({raw_status})",
+                        })
+                    elif raw_status == "running":
+                        os_running.append({
+                            "pid": pid,
+                            "name": name,
+                            "cpu": cpu_val,
+                            "mem": mem_mb,
+                            "state": "RUNNING",
+                            "type": "Host Process (running)",
+                        })
+                except Exception:
+                    continue
+
+            os_waiting.sort(key=lambda x: x["mem"], reverse=True)
+            os_running.sort(key=lambda x: (x["cpu"], x["mem"]), reverse=True)
+            rows.extend(os_waiting[:3])
+            rows.extend(os_running[:2])
+        except Exception:
+            pass
+
+        return rows
 
     @classmethod
     def record_event(cls, event_type: str, pid: Optional[int], explanation: str, provenance: str):
@@ -3412,6 +4336,11 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
                 sch_res = CPUScheduler.run_round_robin(self.scheduler_procs, time_quantum=self.scheduler_quantum)
 
             sch_comp = CPUScheduler.compare_all(self.scheduler_procs, quantum=self.scheduler_quantum)
+            sch_comp_detailed = CPUScheduler.compare_algorithms_detailed(
+                self.scheduler_procs,
+                quantum=self.scheduler_quantum,
+                criterion=self.scheduler_comparison_criterion,
+            )
             sch_dict = sch_res.to_dict()
             sch_dict["timeline_ticks"] = [sch_res.get_timeline_at_tick(t) for t in range(sch_res.total_duration + 1)]
             sch_dict["raw_processes"] = [p.to_dict() for p in self.scheduler_procs]
@@ -3626,6 +4555,8 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
                     "events": st["events"],
                 }
 
+            ov["processes"] = self._collect_overview_processes(ov)
+
             # 6. Memory Leak Telemetry
             mem_status = self.mem_leak.get_status(current_app_mb=ov.get("app_memory_mb", 18.4))
 
@@ -3633,6 +4564,7 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
                 "lifecycle": lc_summary,
                 "scheduler": sch_dict,
                 "scheduler_comparison": sch_comp,
+                "scheduler_comparison_detailed": sch_comp_detailed,
                 "deadlock": deadlock_data,
                 "pid_comparison": pid_data,
                 "timeline": self.timeline_events,
@@ -3736,6 +4668,58 @@ class WebDashboardHandler(BaseHTTPRequestHandler):
             elif action == "reset_scheduler_dataset":
                 self.__class__.scheduler_procs = CPUScheduler.get_default_processes(); self.scheduler_procs = self.__class__.scheduler_procs
                 self.record_event("RESET_DATASET", None, "Reset CPU scheduler to benchmark reference dataset", "[SIMULATION]")
+            elif action == "compare_all_algorithms":
+                p_list = data.get("processes", None)
+                if p_list is not None:
+                    normalized = []
+                    for idx, item in enumerate(p_list):
+                        if isinstance(item, dict):
+                            copy_item = dict(item)
+                            if "pid" not in copy_item:
+                                copy_item["pid"] = idx + 1
+                            normalized.append(copy_item)
+                        else:
+                            normalized.append(item)
+                    ok, msg, procs = CPUScheduler.validate_process_inputs(normalized)
+                    if not ok:
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"status": "error", "message": msg}).encode("utf-8"))
+                        return
+                    self.__class__.scheduler_procs = procs
+                    self.scheduler_procs = procs
+
+                if "quantum" in data:
+                    try:
+                        q_val = max(1, min(20, int(data.get("quantum", 2))))
+                    except (ValueError, TypeError):
+                        q_val = 2
+                    self.__class__.scheduler_quantum = q_val
+                    self.scheduler_quantum = q_val
+
+                if "criterion" in data:
+                    crit = str(data.get("criterion", "balanced"))
+                    if crit in ("balanced", "waiting_time", "turnaround_time", "response_time"):
+                        self.__class__.scheduler_comparison_criterion = crit
+                        self.scheduler_comparison_criterion = crit
+
+                comp_detailed = CPUScheduler.compare_algorithms_detailed(
+                    self.scheduler_procs,
+                    quantum=self.scheduler_quantum,
+                    criterion=self.scheduler_comparison_criterion,
+                )
+                self.record_event(
+                    "SCHEDULER_COMPARE_ALL",
+                    None,
+                    f"Compared FCFS, Preemptive SJF, RR (Q={self.scheduler_quantum}), and Non-Preemptive Priority on {len(self.scheduler_procs)} processes",
+                    "[SIMULATION]",
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "ok", "comparison": comp_detailed}).encode("utf-8"))
+                return
             elif action == "set_deadlock_scenario":
                 self.__class__.deadlock_scenario_key = data.get("scenario", "two_process"); self.deadlock_scenario_key = self.__class__.deadlock_scenario_key
             elif action == "step_two_process_deadlock":

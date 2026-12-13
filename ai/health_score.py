@@ -107,26 +107,43 @@ class HealthAnalyzer:
         r_cnt = max(0, r_cnt)
 
         # 1. CPU Health Score: Inverted utilization with nonlinear penalty above 80%
-        if c_pct < 80.0:
+        if c_pct < 20.0:
+            cpu_score = max(0.0, 100.0 - (c_pct * 0.1))
+        elif c_pct < 80.0:
             cpu_score = max(0.0, 100.0 - c_pct)
         else:
             cpu_score = max(0.0, 20.0 - ((c_pct - 80.0) * 1.0))
 
-        # 2. RAM Health Score: Inverted utilization with nonlinear penalty above 85%
-        if r_pct < 85.0:
-            ram_score = max(0.0, 100.0 - r_pct)
+        # 2. RAM Health Score: Normal working RAM (under 50%) is nominal; nonlinear penalty above 85%
+        if r_pct < 50.0:
+            ram_score = max(0.0, 100.0 - (r_pct * 0.05))
+        elif r_pct < 85.0:
+            ram_score = max(0.0, 100.0 - ((r_pct - 50.0) * 2.0))
         else:
             ram_score = max(0.0, 15.0 - ((r_pct - 85.0) * 1.0))
 
         # 3. Disk Health Score
-        disk_score = max(0.0, 100.0 - d_pct)
+        if d_pct < 60.0:
+            disk_score = max(0.0, 100.0 - (d_pct * 0.05))
+        else:
+            disk_score = max(0.0, 100.0 - d_pct)
 
-        # 4. Application Stability Score (Base: 100, penalties for outages and crash churn)
+        # 4. Application Stability Score (Base: 100, dynamic crash penalty and automatic recovery restoration)
         stability_score = 100.0
         if not app_alive:
-            stability_score -= 45.0
-        stability_score -= min(40.0, c_cnt * 15.0)
-        stability_score -= min(15.0, r_cnt * 3.0)
+            # Application crash / offline outage: decreases health score significantly (e.g. from 98 to ~65)
+            stability_score -= 84.0
+            if c_cnt > 1:
+                stability_score -= min(12.0, (c_cnt - 1) * 6.0)
+        else:
+            # Application verified running
+            if c_cnt == 1:
+                # Single recovered crash: restores to nominal 97-98 once verified
+                stability_score -= 5.0
+            elif c_cnt >= 2:
+                # Repeated crashes in window indicate chronic instability (DEGRADED state)
+                stability_score -= min(60.0, 52.0 + (c_cnt - 2) * 5.0)
+
         stability_score = max(0.0, min(100.0, stability_score))
 
         # Round individual scores

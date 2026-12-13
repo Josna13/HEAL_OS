@@ -122,8 +122,12 @@ class TestTriggerWatcher(unittest.TestCase):
             time.sleep(1.0)
             self.assertIsNone(proc.poll(), "dummy_app must remain running when no trigger exists")
         finally:
-            proc.terminate()
-            proc.wait(timeout=2.0)
+            proc.kill()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+            time.sleep(0.5)
 
 
 if __name__ == "__main__":

@@ -130,6 +130,7 @@ class FailurePredictor:
         app_cpu_percent: float = 0.0,
         app_memory_percent: float = 0.0,
         recent_crashes_count: int = 0,
+        is_app_running: bool = True,
     ) -> PredictionResult:
         """
         Estimates failure risk from the provided telemetry features using
@@ -189,7 +190,9 @@ class FailurePredictor:
         if p_cnt >= 400:
             warning_signals.append(f"Process table contention ({p_cnt} tasks)")
 
-        if c_cnt > 0:
+        if not is_app_running:
+            warning_signals.append("Application crash detected (process offline)")
+        elif c_cnt >= 2:
             warning_signals.append(f"Repeated crashes ({c_cnt} recent)")
 
         # 3. Model Inference or Fallback
@@ -224,10 +227,15 @@ class FailurePredictor:
 
         warning_summary = "; ".join(warning_signals) if warning_signals else "None (telemetry nominal)"
 
-        # Factor in repeated crashes into risk score
-        if c_cnt >= 3:
+        # Factor in offline state and repeated crashes into risk score
+        if not is_app_running:
+            # During application crash or outage, risk increases significantly
+            risk_prob = max(risk_prob, 85.0)
+        elif c_cnt >= 3:
+            # Repeated crashes in window elevate risk to HIGH
             risk_prob = max(risk_prob, 80.0)
-        elif c_cnt >= 1:
+        elif c_cnt >= 2:
+            # Moderate repeat crash churn elevated to MEDIUM
             risk_prob = max(risk_prob, 40.0)
 
         risk_prob = max(0.0, min(100.0, round(risk_prob, 2)))

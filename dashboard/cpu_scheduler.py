@@ -101,6 +101,7 @@ class SchedulingResult:
         self.avg_waiting_time: float = sum(p.waiting_time for p in processes) / n if n > 0 else 0.0
         self.avg_turnaround_time: float = sum(p.turnaround_time for p in processes) / n if n > 0 else 0.0
         self.avg_response_time: float = sum(p.response_time for p in processes) / n if n > 0 else 0.0
+        self.avg_completion_time: float = sum((p.completion_time or 0) for p in processes) / n if n > 0 else 0.0
 
     def get_timeline_at_tick(self, tick: int) -> Dict[str, Any]:
         """Provides simulated timeline state at time tick 'tick'."""
@@ -195,6 +196,7 @@ class SchedulingResult:
             "avg_waiting_time": round(self.avg_waiting_time, 2),
             "avg_turnaround_time": round(self.avg_turnaround_time, 2),
             "avg_response_time": round(self.avg_response_time, 2),
+            "avg_completion_time": round(self.avg_completion_time, 2),
             "processes": [p.to_dict() for p in self.processes],
             "process_metrics": [p.to_dict() for p in self.processes],
             "gantt": [b.to_dict() for b in self.gantt_chart],
@@ -568,5 +570,261 @@ class CPUScheduler:
                 "avg_response_time": round(priority.avg_response_time, 2),
                 "context_switches": priority.context_switches,
             },
+        }
+
+    @staticmethod
+    def run_sjf_preemptive(processes_input: List[ScheduledProcess]) -> SchedulingResult:
+        """
+        Shortest Job First (SJF, Preemptive / Shortest Remaining Time First - SRTF).
+        Tie-breaking rule: remaining burst, then arrival_time, then pid.
+        """
+        procs = [deepcopy(p) for p in processes_input]
+        n = len(procs)
+        if n == 0:
+            return SchedulingResult("SJF (Preemptive)", [], [], 0)
+
+        remaining_burst = [p.burst_time for p in procs]
+        completed = 0
+        current_time = 0
+        gantt: List[GanttBlock] = []
+        context_switches = 0
+        last_running_idx: Optional[int] = None
+
+        while completed < n:
+            eligible = [
+                (i, p) for i, p in enumerate(procs)
+                if p.arrival_time <= current_time and remaining_burst[i] > 0
+            ]
+
+            if not eligible:
+                next_arr = min(p.arrival_time for i, p in enumerate(procs) if remaining_burst[i] > 0)
+                if gantt and gantt[-1].label == "IDLE" and gantt[-1].end == current_time:
+                    gantt[-1].end = next_arr
+                else:
+                    gantt.append(GanttBlock("IDLE", current_time, next_arr))
+                current_time = next_arr
+                last_running_idx = None
+                continue
+
+            # Pick shortest remaining burst; tie-breaker: arrival_time then pid
+            eligible.sort(key=lambda item: (remaining_burst[item[0]], item[1].arrival_time, item[1].pid, item[0]))
+            idx, p = eligible[0]
+
+            if last_running_idx is not None and last_running_idx != idx:
+                context_switches += 1
+
+            if p.first_start_time is None:
+                p.first_start_time = current_time
+
+            future_arrivals = [
+                other.arrival_time for j, other in enumerate(procs)
+                if other.arrival_time > current_time and remaining_burst[j] > 0
+            ]
+            run_dur = remaining_burst[idx]
+            if future_arrivals:
+                next_arr = min(future_arrivals)
+                run_dur = min(run_dur, next_arr - current_time)
+
+            start_t = current_time
+            end_t = current_time + run_dur
+
+            if gantt and gantt[-1].label == p.label and gantt[-1].end == start_t:
+                gantt[-1].end = end_t
+            else:
+                gantt.append(GanttBlock(p.label, start_t, end_t))
+
+            current_time = end_t
+            remaining_burst[idx] -= run_dur
+            last_running_idx = idx
+
+            if remaining_burst[idx] == 0:
+                p.completion_time = current_time
+                p.turnaround_time = p.completion_time - p.arrival_time
+                p.waiting_time = p.turnaround_time - p.burst_time
+                p.response_time = p.first_start_time - p.arrival_time
+                completed += 1
+
+        return SchedulingResult("SJF (Preemptive)", procs, gantt, context_switches)
+
+    @staticmethod
+    def _count_split_segments(gantt: List[Dict[str, Any]]) -> int:
+        """Counts how many extra execution segments occurred due to preemption."""
+        seen = set()
+        splits = 0
+        for blk in gantt:
+            lbl = blk["label"]
+            if lbl == "IDLE":
+                continue
+            if lbl in seen:
+                splits += 1
+            else:
+                seen.add(lbl)
+        return splits
+
+    @classmethod
+    def compare_algorithms_detailed(
+        cls,
+        processes_input: List[ScheduledProcess],
+        quantum: int = 2,
+        criterion: str = "balanced",
+    ) -> Dict[str, Any]:
+        """
+        Executes FCFS, Preemptive SJF, Round Robin, and Non-Preemptive Priority
+        independently on identical process inputs and computes comparative winners.
+        """
+        q = max(1, int(quantum))
+        valid_criteria = {"balanced", "waiting_time", "turnaround_time", "response_time"}
+        selected_criterion = criterion if criterion in valid_criteria else "balanced"
+
+        runs = [
+            ("FCFS", "FCFS", "FCFS (First Come First Serve)", False, cls.run_fcfs(processes_input)),
+            ("SJF", "SJF (Preemptive)", "SJF (Preemptive Shortest Job First)", True, cls.run_sjf_preemptive(processes_input)),
+            ("RR", f"Round Robin (Q={q})", f"Round Robin (Preemptive, Q={q})", True, cls.run_round_robin(processes_input, time_quantum=q)),
+            ("PRIORITY", "Priority (Non-Preemptive)", "Priority Scheduling (Non-Preemptive)", False, cls.run_priority(processes_input)),
+        ]
+
+        algorithms_list: List[Dict[str, Any]] = []
+        by_key: Dict[str, Dict[str, Any]] = {}
+
+        for key, short_name, full_name, is_preemptive, res in runs:
+            d = res.to_dict()
+            sorted_procs = sorted(d["processes"], key=lambda p: (p["arrival_time"], p["pid"]))
+            entry = {
+                "key": key,
+                "short_name": short_name,
+                "algorithm": full_name,
+                "preemptive": is_preemptive,
+                "time_quantum": q if key == "RR" else None,
+                "avg_turnaround_time": round(res.avg_turnaround_time, 2),
+                "avg_waiting_time": round(res.avg_waiting_time, 2),
+                "avg_response_time": round(res.avg_response_time, 2),
+                "avg_completion_time": round(res.avg_completion_time, 2),
+                "context_switches": res.context_switches,
+                "total_duration": res.total_duration,
+                "processes": sorted_procs,
+                "gantt": d["gantt"],
+            }
+            algorithms_list.append(entry)
+            by_key[key] = entry
+
+        if not algorithms_list:
+            return {"algorithms": [], "by_key": {}, "criterion": selected_criterion, "winners": {}, "explanation": ""}
+
+        # Metric winners (preserving ties)
+        def _find_winners(metric_field: str) -> Dict[str, Any]:
+            best_val = min(a[metric_field] for a in algorithms_list)
+            winners = [a for a in algorithms_list if a[metric_field] == best_val]
+            return {
+                "value": best_val,
+                "keys": [w["key"] for w in winners],
+                "names": [w["short_name"] for w in winners],
+                "label": " / ".join(w["short_name"] for w in winners),
+                "is_tie": len(winners) > 1,
+            }
+
+        best_wt = _find_winners("avg_waiting_time")
+        best_tat = _find_winners("avg_turnaround_time")
+        best_rt = _find_winners("avg_response_time")
+        best_ct = _find_winners("avg_completion_time")
+
+        # Overall winner based on selected criterion
+        if selected_criterion == "waiting_time":
+            ranked = sorted(algorithms_list, key=lambda a: (a["avg_waiting_time"], a["avg_turnaround_time"], a["avg_response_time"], a["context_switches"]))
+            overall_keys = best_wt["keys"]
+            criterion_label = "Lowest Avg. Waiting Time"
+        elif selected_criterion == "turnaround_time":
+            ranked = sorted(algorithms_list, key=lambda a: (a["avg_turnaround_time"], a["avg_waiting_time"], a["avg_response_time"], a["context_switches"]))
+            overall_keys = best_tat["keys"]
+            criterion_label = "Lowest Avg. Turnaround Time"
+        elif selected_criterion == "response_time":
+            ranked = sorted(algorithms_list, key=lambda a: (a["avg_response_time"], a["avg_waiting_time"], a["avg_turnaround_time"], a["context_switches"]))
+            overall_keys = best_rt["keys"]
+            criterion_label = "Lowest Avg. Response Time"
+        else:
+            # Balanced normalized composite score across Avg WT, Avg TAT, Avg RT
+            wt_lo, wt_hi = min(a["avg_waiting_time"] for a in algorithms_list), max(a["avg_waiting_time"] for a in algorithms_list)
+            tat_lo, tat_hi = min(a["avg_turnaround_time"] for a in algorithms_list), max(a["avg_turnaround_time"] for a in algorithms_list)
+            rt_lo, rt_hi = min(a["avg_response_time"] for a in algorithms_list), max(a["avg_response_time"] for a in algorithms_list)
+
+            for a in algorithms_list:
+                n_wt = (a["avg_waiting_time"] - wt_lo) / (wt_hi - wt_lo) if wt_hi > wt_lo else 0.0
+                n_tat = (a["avg_turnaround_time"] - tat_lo) / (tat_hi - tat_lo) if tat_hi > tat_lo else 0.0
+                n_rt = (a["avg_response_time"] - rt_lo) / (rt_hi - rt_lo) if rt_hi > rt_lo else 0.0
+                a["composite_score"] = round((n_wt + n_tat + n_rt) / 3.0, 4)
+
+            ranked = sorted(algorithms_list, key=lambda a: (a["composite_score"], a["avg_waiting_time"], a["avg_turnaround_time"], a["context_switches"]))
+            best_comp = ranked[0]["composite_score"]
+            overall_keys = [a["key"] for a in ranked if a["composite_score"] == best_comp]
+            criterion_label = "Balanced Efficiency (WT + TAT + RT)"
+
+        overall_winners = [by_key[k] for k in overall_keys]
+        overall_best = {
+            "criterion": selected_criterion,
+            "criterion_label": criterion_label,
+            "keys": overall_keys,
+            "names": [w["short_name"] for w in overall_winners],
+            "label": " / ".join(w["short_name"] for w in overall_winners),
+            "is_tie": len(overall_winners) > 1,
+        }
+
+        # Dynamic analytical explanation grounded in observed execution
+        sjf_splits = cls._count_split_segments(by_key["SJF"]["gantt"])
+        rr_splits = cls._count_split_segments(by_key["RR"]["gantt"])
+        reason_parts = []
+
+        if "SJF" in best_wt["keys"] or "SJF" in best_tat["keys"]:
+            if sjf_splits > 0:
+                reason_parts.append(
+                    f"SJF (Preemptive) interrupted longer bursts {sjf_splits} time(s) when shorter jobs arrived, "
+                    f"achieving Avg. WT={by_key['SJF']['avg_waiting_time']}t and Avg. TAT={by_key['SJF']['avg_turnaround_time']}t."
+                )
+            else:
+                reason_parts.append(
+                    f"SJF (Preemptive) prioritized shorter jobs ahead of longer ready bursts, "
+                    f"achieving Avg. WT={by_key['SJF']['avg_waiting_time']}t and Avg. TAT={by_key['SJF']['avg_turnaround_time']}t."
+                )
+
+        if "RR" in best_rt["keys"]:
+            reason_parts.append(
+                f"Round Robin (Q={q}) achieved the lowest Avg. Response Time ({by_key['RR']['avg_response_time']}t) "
+                f"by cycling ready processes across {rr_splits} time-slice preemption(s) ({by_key['RR']['context_switches']} context switches)."
+            )
+        elif "PRIORITY" in best_wt["keys"] or "PRIORITY" in best_rt["keys"]:
+            reason_parts.append(
+                f"Priority (Non-Preemptive) dispatched lower priority numbers first upon CPU release "
+                f"(Avg. WT={by_key['PRIORITY']['avg_waiting_time']}t, Avg. RT={by_key['PRIORITY']['avg_response_time']}t) without mid-burst preemption."
+            )
+
+        if "FCFS" in best_wt["keys"] or "FCFS" in best_rt["keys"] or "FCFS" in overall_keys:
+            reason_parts.append(
+                f"FCFS matched optimal latency on this workload with the lowest switching overhead ({by_key['FCFS']['context_switches']} context switches)."
+            )
+
+        if not reason_parts:
+            lead = overall_winners[0]
+            reason_parts.append(
+                f"{lead['short_name']} led the selected '{criterion_label}' criterion with "
+                f"Avg. WT={lead['avg_waiting_time']}t, Avg. TAT={lead['avg_turnaround_time']}t, and Avg. RT={lead['avg_response_time']}t."
+            )
+
+        reason_parts.append(
+            "No single algorithm is universally optimal across every metric—short-job preemption minimizes average wait/turnaround, "
+            "Round Robin improves interactive responsiveness, and Priority favors critical tasks."
+        )
+
+        return {
+            "quantum": q,
+            "criterion": selected_criterion,
+            "input_processes": [p.to_dict() for p in sorted(processes_input, key=lambda x: (x.arrival_time, x.pid))],
+            "algorithms": algorithms_list,
+            "by_key": by_key,
+            "winners": {
+                "lowest_wt": best_wt,
+                "lowest_tat": best_tat,
+                "lowest_rt": best_rt,
+                "lowest_ct": best_ct,
+                "overall": overall_best,
+            },
+            "explanation": " ".join(reason_parts),
         }
 
